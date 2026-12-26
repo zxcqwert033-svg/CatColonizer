@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CatColonizer</title>
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; background: #000000; color: #eee; font: 16px system-ui, sans-serif; min-height: 100dvh; display: grid; place-items: center }
+    main { width: min(90%, 420px); text-align: center; padding: 24px }
+    h1 { font-size: 2rem; margin-bottom: 8px }
+    p { color: #aaa; line-height: 1.5 }
+    button { display: block; width: 100%; margin-top: 12px; padding: 14px; border: 1px solid #444; border-radius: 12px; background: #222; color: white; font: inherit; cursor: pointer }
+    button:first-of-type { background: #7553b8; border-color: #9274d2 }
+    #cat { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; opacity: 0; visibility: hidden; pointer-events: none; transform: scale(.94); transition: opacity .65s ease, transform .8s ease, visibility .65s }
+    #cat.visible { opacity: 1; visibility: visible; pointer-events: auto; transform: scale(1) }
+    @media (prefers-reduced-motion: reduce) { #cat { transition: none; transform: none } }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>CatColonizer</h1>
+    <p id="status" role="status">Подключение к серверу…</p>
+    <button id="connect">Подключить экран к сценарию</button>
+    <button id="launch">Запустить показ на всех экранах</button>
+    <p>Чтобы закрыть фотографию, нажмите на неё или клавишу Esc.</p>
+  </main>
+  <img id="cat" src="/cat.jpg" alt="Серый вислоухий кот" role="button" tabindex="0" aria-label="Закрыть фотографию">
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const socket = typeof io === 'function' ? io() : null;
+    const status = document.querySelector('#status');
+    const cat = document.querySelector('#cat');
+    let audio, armed = false, timer, lastEventId = null, reachable = false, polling = false;
+    function updateStatus() {
+      status.textContent = (socket?.connected || reachable) ? (armed ? 'Экран подключён. Ожидание сигнала.' : 'Сервер доступен. Подключите экран для звука.') : 'Нет связи с сервером.';
+    }
+    socket?.on('connect', updateStatus);
+    socket?.on('disconnect', updateStatus);
+    document.querySelector('#connect').onclick = async () => {
+      try {
+        audio ||= new (window.AudioContext || window.webkitAudioContext)();
+        await audio.resume();
+        armed = true;
+        updateStatus();
+      } catch { status.textContent = 'Не удалось включить звук в браузере.'; }
+    };
+    // A soft, synthesized two-part meow. No external audio files required.
+    function meow() {
+      if (!armed || !audio || audio.state !== 'running') return;
+      const t = audio.currentTime + .02;
+      const oscillator = audio.createOscillator();
+      const filter = audio.createBiquadFilter();
+      const gain = audio.createGain();
+      oscillator.type = 'triangle';
+      oscillator.frequency.setValueAtTime(420, t);
+      oscillator.frequency.exponentialRampToValueAtTime(760, t + .13);
+      oscillator.frequency.exponentialRampToValueAtTime(510, t + .38);
+      oscillator.frequency.exponentialRampToValueAtTime(290, t + .65);
+      filter.type = 'lowpass'; filter.frequency.value = 1400;
+      gain.gain.setValueAtTime(.001, t);
+      gain.gain.exponentialRampToValueAtTime(.12, t + .12);
+      gain.gain.exponentialRampToValueAtTime(.001, t + .68);
+      oscillator.connect(filter).connect(gain).connect(audio.destination);
+      oscillator.start(t); oscillator.stop(t + .7);
+    }
+    function hideCat() { clearTimeout(timer); cat.classList.remove('visible'); }
+    function showCat(eventId) {
+      if (!Number.isSafeInteger(eventId) || (lastEventId !== null && eventId <= lastEventId)) return;
+      lastEventId = eventId;
+      clearTimeout(timer);
+      cat.classList.add('visible');
+      meow();
+      timer = setTimeout(hideCat, 12000);
+    }
+    socket?.on('show_cat', data => showCat(data?.eventId));
+    async function pollStatus() {
+      if (polling) return;
+      polling = true;
+      try {
+        const response = await fetch('/status', { cache: 'no-store', signal: AbortSignal.timeout(4000) });
+        if (!response.ok) throw new Error();
+        const data = await response.json();
+        if (data.status !== 'ok' || !Number.isSafeInteger(data.eventId)) throw new Error();
+        reachable = true;
+        if (lastEventId === null) lastEventId = data.eventId;
+        else if (data.eventId > lastEventId) showCat(data.eventId);
+      } catch { reachable = false; }
+      finally { polling = false; updateStatus(); }
+    }
+    pollStatus();
+    setInterval(pollStatus, 500);
+    cat.onclick = hideCat;
+    cat.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); hideCat(); } };
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') hideCat(); });
+    document.querySelector('#launch').onclick = async () => {
+      try {
+        const response = await fetch('/colonize', { method: 'POST' });
+        if (!response.ok) throw new Error();
+      } catch { status.textContent = 'Не удалось запустить показ.'; }
+    };
+  </script>
+</body>
+</html>
